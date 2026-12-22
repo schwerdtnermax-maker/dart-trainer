@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Dart-Trainer</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#111;color:#eee;padding:12px;max-width:520px;margin-inline:auto}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;background:#2a2a2a;color:#eee;padding:14px 4px;touch-action:manipulation}
+.on{background:#d33}.g{background:#197a45}
+.row{display:grid;gap:6px;margin:6px 0}
+.c2{grid-template-columns:repeat(2,1fr)}.c3{grid-template-columns:repeat(3,1fr)}.c4{grid-template-columns:repeat(4,1fr)}.c5{grid-template-columns:repeat(5,1fr)}
+.big{font-size:64px;font-weight:700;text-align:center;line-height:1.1}
+.mid{text-align:center;color:#aaa;min-height:1.4em;margin:4px 0}
+li{margin:4px 0;color:#bbb}
+</style>
+</head>
+<body>
+<div class="row c3"><button id="m20">20er-Training</button><button id="m501">501</button><button id="mh">Verlauf</button></div>
+<div class="row"><button id="camBtn">📷 Kamera starten</button></div>
+<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><div class="row"><button id="cal">Neu kalibrieren</button></div></div>
+<div id="view"></div>
+<script>
+const $=id=>document.getElementById(id);
+const KEY='dartTrainer';
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY))||[]}catch(e){return[]}};
+const save=h=>{try{localStorage.setItem(KEY,JSON.stringify(h))}catch(e){}};
+let mode='20',mult=1,darts={'20':[],'501':[]},saved={'20':false,'501':false};
+const d=(label,pts,dbl=false)=>({label,pts,dbl});
+const T20=[d('20',20),d('T20',60),d('D20',40,true),d('5',5),d('T5',15),d('D5',10,true),d('1',1),d('T1',3),d('D1',2,true),d('Sonst / daneben',0)];
+
+// 501 wird aus der Wurfliste neu berechnet, dadurch ist "Zurueck" immer korrekt
+function state501(list){
+  let rest=501,visit=[],start=501,thrown=0,last='';
+  for(const x of list){
+    visit.push(x);thrown++;rest-=x.pts;last='';
+    const win=rest===0&&x.dbl, bust=rest<0||rest===1||(rest===0&&!x.dbl);
+    if(win)return{rest:0,visit,thrown,done:true,avg:501/thrown*3,last:'Game Shot!'};
+    if(bust){last='Ueberworfen';thrown+=3-visit.length;rest=start;visit=[];start=rest;}
+    else if(visit.length===3){start=rest;visit=[];}
+  }
+  return{rest,visit,thrown,done:false,avg:thrown?(501-rest)/thrown*3:0,last};
+}
+function stats20(list){
+  const n=list.length,sum=list.reduce((a,x)=>a+x.pts,0);
+  const share=f=>n?Math.round(list.filter(f).length/n*100):0;
+  return{n,sum,avg:n?sum/n*3:0,
+    hit20:share(x=>/^[TD]?20$/.test(x.label)),t20:share(x=>x.label==='T20'),
+    l:share(x=>/^[TD]?5$/.test(x.label)),r:share(x=>/^[TD]?1$/.test(x.label))};
+}
+function add(x){
+  const list=darts[mode];
+  const done=mode==='20'?list.length>=99:state501(list).done;
+  if(done)return;
+  list.push(x);mult=1;
+  const nowDone=mode==='20'?list.length===99:state501(list).done;
+  if(nowDone&&!saved[mode]){
+    const avg=mode==='20'?stats20(list).avg:state501(list).avg;
+    const h=load();
+    h.unshift({date:new Date().toLocaleDateString('de-DE'),mode,avg:+avg.toFixed(1),darts:mode==='20'?99:state501(list).thrown});
+    save(h);saved[mode]=true;
+  }
+  render();
+}
+function btn(parent,text,fn,cls){
+  const b=document.createElement('button');b.textContent=text;if(cls)b.className=cls;b.onclick=fn;parent.appendChild(b);
+}
+function row(cls){const r=document.createElement('div');r.className='row '+cls;$('view').appendChild(r);return r}
+function text(t,cls){const e=document.createElement('div');e.className=cls;e.textContent=t;$('view').appendChild(e)}
+function undo(){
+  if(!darts[mode].length)return;
+  darts[mode].pop();
+  if(saved[mode]){const h=load();const i=h.findIndex(e=>e.mode===mode);if(i>=0)h.splice(i,1);save(h);saved[mode]=false}
+  render();
+}
+function reset(){darts[mode]=[];saved[mode]=false;mult=1;render()}
+function render(){
+  $('view').innerHTML='';
+  [['m20','20'],['m501','501'],['mh','h']].forEach(([id,m])=>$(id).className=mode===m?'on':'');
+  if(mode==='h'){
+    const h=load();
+    if(!h.length){text('Noch nichts gespeichert.','mid');return}
+    const ul=document.createElement('ul');
+    h.forEach(e=>{const li=document.createElement('li');li.textContent=`${e.date} · ${e.mode==='20'?'20er-Training':'501'} · Average ${e.avg} · ${e.darts} Darts`;ul.appendChild(li)});
+    $('view').appendChild(ul);return;
+  }
+  const list=darts[mode];
+  if(mode==='20'){
+    const s=stats20(list);
+    text(s.avg.toFixed(1),'big');
+    text(`Average · Dart ${s.n}/99 · ${s.sum} Punkte`,'mid');
+    text(`20er ${s.hit20}% · T20 ${s.t20}% · 5er ${s.l}% · 1er ${s.r}%`,'mid');
+    text(s.n===99?'Fertig und gespeichert!':list.slice(-3).map(x=>x.label).join('  '),'mid');
+    let r=row('c3');T20.slice(0,9).forEach(x=>btn(r,x.label,()=>add(x),x.label==='T20'?'g':''));
+    btn(row(''),T20[9].label,()=>add(T20[9]));
+  }else{
+    const s=state501(list);
+    text(s.rest,'big');
+    text(`Average ${s.avg.toFixed(1)} · ${s.thrown} Darts`,'mid');
+    text(s.last||s.visit.map(x=>x.label).join('  '),'mid');
+    let r=row('c3');
+    ['Single','Double','Triple'].forEach((n,i)=>btn(r,n,()=>{mult=i+1;render()},mult===i+1?'on':''));
+    r=row('c5');
+    for(let v=1;v<=20;v++)btn(r,v,()=>add(d(['','D','T'][mult-1]+v,v*mult,mult===2)));
+    r=row('c3');
+    btn(r,'25',()=>add(d('25',25)));btn(r,'Bull 50',()=>add(d('Bull',50,true)));btn(r,'Daneben',()=>add(d('0',0)));
+  }
+  const r=row('c2');btn(r,'↩ Zurück',undo);btn(r,'Neu starten',reset);
+}
+$('m20').onclick=()=>{mode='20';mult=1;render()};
+$('m501').onclick=()=>{mode='501';mult=1;render()};
+$('mh').onclick=()=>{mode='h';render()};
+render();
+</script>
+<script>
+// Kamera-Erkennung (Beta): Bildvergleich + 4-Punkt-Kalibrierung
+const ORDER=[20,1,18,4,13,6,10,15,2,17,3,19,7,16,8,11,14,9,12,5];
+function homography(src,dst){
+  const A=[];
+  src.forEach(([x,y],i)=>{const[u,v]=dst[i];A.push([x,y,1,0,0,0,-u*x,-u*y,u],[0,0,0,x,y,1,-v*x,-v*y,v])});
+  for(let c=0;c<8;c++){
+    let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+    [A[c],A[p]]=[A[p],A[c]];
+    if(Math.abs(A[c][c])<1e-9)return null;
+    for(let r=0;r<8;r++)if(r!==c){const f=A[r][c]/A[c][c];for(let k=c;k<9;k++)A[r][k]-=f*A[c][k]}
+  }
+  return A.map((r,i)=>r[8]/r[i]);
+}
+const project=(h,x,y)=>{const w=h[6]*x+h[7]*y+1;return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
+// Kalibrierpunkte: aeusserer Double-Draht an den Grenzen 20|1, 6|10, 3|19, 11|14 (in mm)
+const REF=[9,99,189,279].map(a=>[170*Math.sin(a*Math.PI/180),-170*Math.cos(a*Math.PI/180)]);
+function scoreAt(x,y){
+  const r=Math.hypot(x,y);
+  if(r<=6.35)return{label:'Bull',pts:50,dbl:true};
+  if(r<=15.9)return{label:'25',pts:25,dbl:false};
+  if(r>170)return{label:'0',pts:0,dbl:false};
+  const n=ORDER[Math.floor(((Math.atan2(x,-y)*180/Math.PI+369)%360)/18)];
+  const m=r>=162?2:(r>=99&&r<=107?3:1);
+  return{label:['','D','T'][m-1]+n,pts:n*m,dbl:m===2};
+}
+function diffMask(a,b,t=30){
+  const m=new Uint8Array(a.length);let n=0;
+  for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>t){m[i]=1;n++}
+  return{m,n};
+}
+// groesste zusammenhaengende Flaeche -> Hauptachse -> schmaleres Ende = Spitze
+function findTip(mask,w,h){
+  const seen=new Uint8Array(mask.length);let best=[];
+  for(let s=0;s<mask.length;s++){
+    if(!mask[s]||seen[s])continue;
+    const st=[s],px=[];seen[s]=1;
+    while(st.length){
+      const i=st.pop(),x=i%w,y=(i-x)/w;px.push([x,y]);
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const X=x+dx,Y=y+dy,j=Y*w+X;
+        if(X>=0&&X<w&&Y>=0&&Y<h&&mask[j]&&!seen[j]){seen[j]=1;st.push(j)}
+      }
+    }
+    if(px.length>best.length)best=px;
+  }
+  if(best.length<40)return null;
+  let cx=0,cy=0;for(const[x,y]of best){cx+=x;cy+=y}cx/=best.length;cy/=best.length;
+  let xx=0,yy=0,xy=0;for(const[x,y]of best){xx+=(x-cx)**2;yy+=(y-cy)**2;xy+=(x-cx)*(y-cy)}
+  const a=.5*Math.atan2(2*xy,xx-yy),ux=Math.cos(a),uy=Math.sin(a);
+  const p=best.map(([x,y])=>[(x-cx)*ux+(y-cy)*uy,-(x-cx)*uy+(y-cy)*ux,x,y]);
+  let lo=Infinity,hi=-Infinity;for(const q of p){lo=Math.min(lo,q[0]);hi=Math.max(hi,q[0])}
+  const len=hi-lo;
+  const width=f=>{let a=Infinity,b=-Infinity;for(const q of p)if(f(q[0])){a=Math.min(a,q[1]);b=Math.max(b,q[1])}return b-a};
+  const tipLo=width(t=>t<lo+len*.2)<width(t=>t>hi-len*.2);
+  const end=p.filter(q=>tipLo?q[0]<lo+2:q[0]>hi-2);
+  return[end.reduce((s,q)=>s+q[2],0)/end.length,end.reduce((s,q)=>s+q[3],0)/end.length];
+}
+
+if(typeof window!=='undefined'){
+  const video=document.createElement('video');video.playsInline=true;video.muted=true;
+  const cv=$('cv'),ctx=cv.getContext('2d',{willReadFrequently:true}),info=$('info');
+  let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,moved=false,hand=false,marks=[];
+  const say=t=>info.textContent=t;
+  function gray(){
+    const d=ctx.getImageData(0,0,cv.width,cv.height).data,g=new Uint8Array(cv.width*cv.height);
+    for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
+    return g;
+  }
+  function tick(){
+    if(!video.videoWidth)return;
+    ctx.drawImage(video,0,0,cv.width,cv.height);
+    const g=gray();
+    ctx.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fill()}
+    if(!H||!ref){prev=g;return}
+    const motion=diffMask(g,prev).n;prev=g;
+    if(motion>g.length*.04)hand=true;
+    if(motion>25){moved=true;still=0;return}
+    if(!moved||++still<4)return;
+    moved=false;still=0;
+    if(diffMask(g,empty).n<g.length*.002){ref=g;marks=[];hand=false;say('Board leer – wirf!');return}
+    const{m,n}=diffMask(g,ref);
+    if(hand||n>g.length*.08){ref=g;hand=false;say('Bewegung erkannt, Bild neu gemerkt.');return}
+    if(n<40)return;
+    const tip=findTip(m,cv.width,cv.height);ref=g;
+    if(!tip||mode==='h')return;
+    const[X,Y]=project(H,...tip);
+    if(Math.hypot(X,Y)>225)return;
+    const s=scoreAt(X,Y);marks.push(tip);add(s);
+    say(`Erkannt: ${s.label} – falsch? Spitze im Bild antippen.`);
+  }
+  cv.onclick=e=>{
+    if(!prev)return;
+    const b=cv.getBoundingClientRect(),p=[(e.clientX-b.left)*cv.width/b.width,(e.clientY-b.top)*cv.height/b.height];
+    if(!H){
+      pts.push(p);
+      if(pts.length<4){say(['','Jetzt Grenze 6|10 (rechts)','Jetzt Grenze 3|19 (unten)','Jetzt Grenze 11|14 (links)'][pts.length]);return}
+      H=homography(pts,REF);pts=[];
+      if(!H){say('Kalibrierung ungueltig, nochmal: 20|1 antippen.');return}
+      empty=ref=prev;moved=false;hand=false;say('Kalibriert – wirf!');
+    }else if(mode!=='h'&&darts[mode].length){
+      undo();const s=scoreAt(...project(H,...p));add(s);marks.pop();marks.push(p);say('Korrigiert: '+s.label);
+    }
+  };
+  function stop(){
+    clearInterval(timer);timer=null;video.srcObject?.getTracks().forEach(t=>t.stop());
+    $('camBox').hidden=true;$('camBtn').textContent='📷 Kamera starten';
+  }
+  function calibrate(){H=null;ref=null;pts=[];marks=[];say('Board ohne Darts. Tippe den aeusseren Double-Draht an der Grenze 20|1 an.')}
+  $('cal').onclick=calibrate;
+  $('camBtn').onclick=async()=>{
+    if(timer)return stop();
+    try{
+      video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});
+      await video.play();
+      cv.width=640;cv.height=Math.round(640*video.videoHeight/video.videoWidth);
+      $('camBox').hidden=false;$('camBtn').textContent='Kamera stoppen';
+      calibrate();timer=setInterval(tick,150);
+      navigator.wakeLock?.request('screen').catch(()=>{});
+    }catch(e){$('camBox').hidden=false;say('Kamera nicht verfuegbar: '+e.message)}
+  };
+}
+if(typeof module!=='undefined')module.exports={homography,project,REF,scoreAt,findTip};
+</script>
+</body>
+</html>

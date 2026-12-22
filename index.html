@@ -184,7 +184,7 @@ if(typeof window!=='undefined'){
     view.drawImage(video,0,0,cv.width,cv.height);
     view.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){view.beginPath();view.arc(x,y,5,0,7);view.fill()}
   }
-  let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,moved=false,hand=false,marks=[];
+  let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,moved=false,marks=[];
   const say=t=>info.textContent=t;
   function gray(){
     const d=ctx.getImageData(0,0,cv.width,cv.height).data,g=new Uint8Array(cv.width*cv.height);
@@ -197,18 +197,19 @@ if(typeof window!=='undefined'){
     const g=gray();
     if(!H||!ref){prev=g;return}
     const motion=diffMask(g,prev).n;prev=g;
-    if(motion>g.length*.04)hand=true;
-    if(motion>25){moved=true;still=0;return}
+        if(motion>60){moved=true;still=0;return}
     if(!moved||++still<4)return;
     moved=false;still=0;
-    if(diffMask(g,empty).n<g.length*.002){ref=g;marks=[];hand=false;say('Board leer – wirf!');return}
-    const{m,n}=diffMask(g,ref);
-    if(hand||n>g.length*.08){ref=g;hand=false;say('Bewegung erkannt, Bild neu gemerkt.');return}
-    if(n<40)return;
+    const{m,n}=diffMask(g,ref),e=diffMask(g,empty).n;
+    // Darts gezogen: Bild gleicht wieder deutlich mehr dem leeren Board
+    if(marks.length&&e<n*.5){ref=g;marks=[];say('Board leer – wirf!');return}
+    if(n>g.length*.08){ref=g;say('Zu viel Bewegung im Bild – Handy verrutscht? Sonst neu kalibrieren.');return}
+    if(n<40){say(`Kaum Veraenderung (${n} Pixel). Handy naeher ans Board.`);return}
     const tip=findTip(m,cv.width,cv.height);ref=g;
-    if(!tip||mode==='h')return;
+    if(!tip){say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
+    if(mode==='h')return;
     const[X,Y]=project(H,...tip);
-    if(Math.hypot(X,Y)>225)return;
+    if(Math.hypot(X,Y)>225){say('Etwas ausserhalb des Boards erkannt. Kalibrierung pruefen.');return}
     const s=scoreAt(X,Y);marks.push(tip);add(s);
     say(`Erkannt: ${s.label} – falsch? Spitze im Bild antippen.`);
   }
@@ -220,7 +221,7 @@ if(typeof window!=='undefined'){
       if(pts.length<4){say(['','Jetzt Grenze 6|10 (rechts)','Jetzt Grenze 3|19 (unten)','Jetzt Grenze 11|14 (links)'][pts.length]);return}
       H=homography(pts,REF);pts=[];
       if(!H){say('Kalibrierung ungueltig, nochmal: 20|1 antippen.');return}
-      empty=ref=prev;moved=false;hand=false;say('Kalibriert – wirf!');
+      empty=ref=prev;moved=false;say('Kalibriert – wirf!');
     }else if(mode!=='h'&&darts[mode].length){
       undo();const s=scoreAt(...project(H,...p));add(s);marks.pop();marks.push(p);say('Korrigiert: '+s.label);
     }

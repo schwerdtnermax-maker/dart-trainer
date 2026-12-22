@@ -20,7 +20,7 @@ li{margin:4px 0;color:#bbb}
 <body>
 <div class="row c3"><button id="m20">20er-Training</button><button id="m501">501</button><button id="mh">Verlauf</button></div>
 <div class="row"><button id="camBtn">📷 Kamera starten</button></div>
-<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><div class="row"><button id="cal">Neu kalibrieren</button></div></div>
+<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><p id="dbg" class="mid"></p><div class="row"><button id="cal">Neu kalibrieren</button></div></div>
 <div id="view"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -184,12 +184,15 @@ if(typeof window!=='undefined'){
     view.drawImage(video,0,0,cv.width,cv.height);
     view.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){view.beginPath();view.arc(x,y,5,0,7);view.fill()}
   }
-  let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,moved=false,marks=[];
+  let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,marks=[];
   const say=t=>info.textContent=t;
   function gray(){
     const d=ctx.getImageData(0,0,cv.width,cv.height).data,g=new Uint8Array(cv.width*cv.height);
     for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
-    return g;
+    // 3x3-Weichzeichner gegen Kamerarauschen
+    const w=cv.width,b=g.slice();
+    for(let i=w+1;i<g.length-w-1;i++)b[i]=(g[i-w-1]+g[i-w]+g[i-w+1]+g[i-1]+g[i]+g[i+1]+g[i+w-1]+g[i+w]+g[i+w+1])/9;
+    return b;
   }
   function tick(){
     if(!video.videoWidth)return;
@@ -197,14 +200,16 @@ if(typeof window!=='undefined'){
     const g=gray();
     if(!H||!ref){prev=g;return}
     const motion=diffMask(g,prev).n;prev=g;
-        if(motion>60){moved=true;still=0;return}
-    if(!moved||++still<4)return;
-    moved=false;still=0;
-    const{m,n}=diffMask(g,ref),e=diffMask(g,empty).n;
+        const{m,n}=diffMask(g,ref);
+    $('dbg').textContent=`v3 · Unruhe ${motion} · Aenderung ${n}`;
+    if(motion>250){still=0;return}
+    if(++still<4)return;
+    if(n<40){if(n<10)ref=g;return}
+    still=0;
+    const e=diffMask(g,empty).n;
     // Darts gezogen: Bild gleicht wieder deutlich mehr dem leeren Board
     if(marks.length&&e<n*.5){ref=g;marks=[];say('Board leer – wirf!');return}
     if(n>g.length*.08){ref=g;say('Zu viel Bewegung im Bild – Handy verrutscht? Sonst neu kalibrieren.');return}
-    if(n<40){say(`Kaum Veraenderung (${n} Pixel). Handy naeher ans Board.`);return}
     const tip=findTip(m,cv.width,cv.height);ref=g;
     if(!tip){say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
     if(mode==='h')return;
@@ -221,7 +226,7 @@ if(typeof window!=='undefined'){
       if(pts.length<4){say(['','Jetzt Grenze 6|10 (rechts)','Jetzt Grenze 3|19 (unten)','Jetzt Grenze 11|14 (links)'][pts.length]);return}
       H=homography(pts,REF);pts=[];
       if(!H){say('Kalibrierung ungueltig, nochmal: 20|1 antippen.');return}
-      empty=ref=prev;moved=false;say('Kalibriert – wirf!');
+      empty=ref=prev;still=0;say('Kalibriert – wirf!');
     }else if(mode!=='h'&&darts[mode].length){
       undo();const s=scoreAt(...project(H,...p));add(s);marks.pop();marks.push(p);say('Korrigiert: '+s.label);
     }

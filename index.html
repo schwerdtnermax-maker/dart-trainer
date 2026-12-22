@@ -175,7 +175,15 @@ function findTip(mask,w,h){
 
 if(typeof window!=='undefined'){
   const video=document.createElement('video');video.playsInline=true;video.muted=true;
-  const cv=$('cv'),ctx=cv.getContext('2d',{willReadFrequently:true}),info=$('info');
+  const cv=$('cv'),view=cv.getContext('2d'),info=$('info');
+  const work=document.createElement('canvas'),ctx=work.getContext('2d',{willReadFrequently:true});
+  let raf=0;
+  function draw(){
+    raf=requestAnimationFrame(draw);
+    if(!video.videoWidth)return;
+    view.drawImage(video,0,0,cv.width,cv.height);
+    view.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){view.beginPath();view.arc(x,y,5,0,7);view.fill()}
+  }
   let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,moved=false,hand=false,marks=[];
   const say=t=>info.textContent=t;
   function gray(){
@@ -187,7 +195,6 @@ if(typeof window!=='undefined'){
     if(!video.videoWidth)return;
     ctx.drawImage(video,0,0,cv.width,cv.height);
     const g=gray();
-    ctx.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){ctx.beginPath();ctx.arc(x,y,5,0,7);ctx.fill()}
     if(!H||!ref){prev=g;return}
     const motion=diffMask(g,prev).n;prev=g;
     if(motion>g.length*.04)hand=true;
@@ -219,7 +226,7 @@ if(typeof window!=='undefined'){
     }
   };
   function stop(){
-    clearInterval(timer);timer=null;video.srcObject?.getTracks().forEach(t=>t.stop());
+    clearInterval(timer);timer=null;cancelAnimationFrame(raf);video.srcObject?.getTracks().forEach(t=>t.stop());
     $('camBox').hidden=true;$('camBtn').textContent='📷 Kamera starten';
   }
   function calibrate(){H=null;ref=null;pts=[];marks=[];say('Board ohne Darts. Tippe den aeusseren Double-Draht an der Grenze 20|1 an.')}
@@ -227,11 +234,11 @@ if(typeof window!=='undefined'){
   $('camBtn').onclick=async()=>{
     if(timer)return stop();
     try{
-      video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});
+      video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},frameRate:{ideal:30}},audio:false});
       await video.play();
-      cv.width=640;cv.height=Math.round(640*video.videoHeight/video.videoWidth);
+      cv.width=work.width=640;cv.height=work.height=Math.round(640*video.videoHeight/video.videoWidth);
       $('camBox').hidden=false;$('camBtn').textContent='Kamera stoppen';
-      calibrate();timer=setInterval(tick,150);
+      calibrate();timer=setInterval(tick,150);draw();
       navigator.wakeLock?.request('screen').catch(()=>{});
     }catch(e){$('camBox').hidden=false;say('Kamera nicht verfuegbar: '+e.message)}
   };

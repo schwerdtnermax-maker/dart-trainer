@@ -37,17 +37,25 @@ const T20=[d('20',20),d('T20',60),d('D20',40,true),d('5',5),d('T5',15),d('D5',10
 let players=1,dout=true,starter=0,legs=[0,0,0];
 function state501(list){
   const rest=Array(players).fill(501),thrown=Array(players).fill(0);
-  let p=starter%players,visit=[],start=501,last='',winner=null;
-  const next=()=>{p=(p+1)%players;visit=[];start=rest[p]};
+  let p=starter%players,visit=[],start=501,last='',done=false;
+  const places=[],medal=['🥇','🥈','🥉'];
+  const next=()=>{do p=(p+1)%players;while(places.includes(p));visit=[];start=rest[p]};
   for(const x of list){
     visit.push(x);thrown[p]++;rest[p]-=x.pts;last='';
     const r=rest[p];
-    if(r===0&&(!dout||x.dbl)){winner=p;last=players>1?`Game Shot! Spieler ${p+1} gewinnt`:'Game Shot!';break}
+    if(r===0&&(!dout||x.dbl)){
+      places.push(p);
+      if(players===1){done=true;last='Game Shot!';break}
+      last=`Game Shot! Spieler ${p+1} ist ${places.length}. ${medal[places.length-1]}`;
+      // nur noch einer uebrig: er bekommt den letzten Platz
+      if(places.length===players-1){next();places.push(p);done=true;last=places.map((q,i)=>`${medal[i]} Spieler ${q+1}`).join(' · ');break}
+      next();continue;
+    }
     if(r<0||(dout&&r<2)){rest[p]=start;thrown[p]+=3-visit.length;last=players>1?`Spieler ${p+1} ueberworfen`:'Ueberworfen';next()}
     else if(visit.length===3){if(players>1)last=`Spieler ${p+1}: ${start-r} Punkte (${visit.map(v=>v.label).join(' ')})`;next()}
   }
   const avg=rest.map((r,i)=>thrown[i]?(501-r)/thrown[i]*3:0);
-  return{rest,thrown,avg,p,visit,last,winner,done:winner!==null};
+  return{rest,thrown,avg,p,visit,last,places,done,winner:places.length?places[0]:null};
 }
 function stats20(list){
   const n=list.length,sum=list.reduce((a,x)=>a+x.pts,0);
@@ -68,7 +76,7 @@ function add(x){
     else{
       const g=state501(list),w=g.winner;
       e.avg=+g.avg[w].toFixed(1);e.darts=g.thrown[w];e.out=dout?'Double Out':'Straight Out';
-      if(players>1){e.winner=w+1;e.avgs=g.avg.map(a=>+a.toFixed(1))}
+      if(players>1){e.winner=w+1;e.places=g.places.map(q=>q+1);e.avgs=g.avg.map(a=>+a.toFixed(1))}
     }
     const h=load();
     h.unshift(e);
@@ -104,7 +112,7 @@ function render(){
     const h=load();
     if(!h.length){text('Noch nichts gespeichert.','mid');return}
     const ul=document.createElement('ul');
-    h.forEach(e=>{const li=document.createElement('li');li.textContent=e.winner?`${e.date} · 501 ${e.out} · Spieler ${e.winner} gewinnt · Average ${e.avgs.join(' : ')}`:`${e.date} · ${e.mode==='20'?'20er-Training':'501 '+(e.out||'Double Out')} · Average ${e.avg} · ${e.darts} Darts`;ul.appendChild(li)});
+    h.forEach(e=>{const li=document.createElement('li');li.textContent=e.winner?`${e.date} · 501 ${e.out} · ${e.places?e.places.map((q,i)=>`${i+1}. Spieler ${q}`).join(', '):`Spieler ${e.winner} gewinnt`} · Average ${e.avgs.join(' : ')}`:`${e.date} · ${e.mode==='20'?'20er-Training':'501 '+(e.out||'Double Out')} · Average ${e.avg} · ${e.darts} Darts`;ul.appendChild(li)});
     $('view').appendChild(ul);return;
   }
   const list=darts[mode];
@@ -129,7 +137,8 @@ function render(){
       const box=row(players===3?'c3':'c2');
       g.rest.forEach((rest,i)=>{
         const c=document.createElement('div');c.className='card'+((g.done?g.winner:g.p)===i?' act':'');
-        c.innerHTML=`<div>Spieler ${i+1} · Legs ${legs[i]+(g.winner===i?1:0)}</div><div class="big">${rest}</div><div>Avg ${g.avg[i].toFixed(1)}</div>`;
+        const pl=g.places.indexOf(i);
+        c.innerHTML=`<div>Spieler ${i+1} · Legs ${legs[i]+(g.done&&g.winner===i?1:0)}</div><div class="big">${rest}</div><div>${pl<0?'':['🥇','🥈','🥉'][pl]+' '+(pl+1)+'. Platz<br>'}Avg ${g.avg[i].toFixed(1)}</div>`;
         box.appendChild(c);
       });
       if(!g.done)text(`Spieler ${g.p+1} ist dran · Dart ${g.visit.length+1}/3`,'mid');
@@ -236,7 +245,7 @@ if(typeof window!=='undefined'){
     if(!H||!ref){prev=g;return}
     const motion=diffMask(g,prev).n;prev=g;
         const{m,n}=diffMask(g,ref);
-    $('dbg').textContent=`v5 · Unruhe ${motion} · Aenderung ${n}`;
+    $('dbg').textContent=`v6 · Unruhe ${motion} · Aenderung ${n}`;
     if(motion>250){still=0;return}
     if(++still<4)return;
     if(n<40){if(n<10)ref=g;return}

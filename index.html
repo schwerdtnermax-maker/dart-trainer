@@ -16,7 +16,7 @@ button{font:inherit;font-weight:600;border:0;border-radius:10px;background:#2a2a
 .mid{text-align:center;color:#aaa;min-height:1.4em;margin:4px 0}
 li{margin:4px 0;color:#bbb}
 .card{text-align:center;border:2px solid #2a2a2a;border-radius:10px;padding:8px 0;color:#aaa}
-.card.act{border-color:#d33;color:#eee}.card .big{font-size:48px}
+.card.act{border-color:#d33;color:#eee}.card .big{font-size:48px}.c3 .card{font-size:13px}.c3 .card .big{font-size:38px}
 </style>
 </head>
 <body>
@@ -34,7 +34,7 @@ const d=(label,pts,dbl=false)=>({label,pts,dbl});
 const T20=[d('20',20),d('T20',60),d('D20',40,true),d('5',5),d('T5',15),d('D5',10,true),d('1',1),d('T1',3),d('D1',2,true),d('Sonst / daneben',0)];
 
 // 501 wird aus der Wurfliste neu berechnet, dadurch ist "Zurueck" immer korrekt
-let players=1,dout=true,starter=0,legs=[0,0];
+let players=1,dout=true,starter=0,legs=[0,0,0];
 function state501(list){
   const rest=Array(players).fill(501),thrown=Array(players).fill(0);
   let p=starter%players,visit=[],start=501,last='',winner=null;
@@ -89,13 +89,13 @@ function undo(){
 }
 function reset(){
   // nach einem fertigen Leg: Stand merken, der andere beginnt
-  if(mode==='501'&&players>1){const g=state501(darts['501']);if(g.done){legs[g.winner]++;starter=1-starter}}
+  if(mode==='501'&&players>1){const g=state501(darts['501']);if(g.done){legs[g.winner]++;starter=(starter+1)%players}}
   darts[mode]=[];saved[mode]=false;mult=1;render();
 }
 function setup(n,o){
   if(n===players&&o===dout)return;
   if(darts['501'].length&&!state501(darts['501']).done&&!confirm('Laufendes Spiel verwerfen?'))return;
-  players=n;dout=o;starter=0;legs=[0,0];darts['501']=[];saved['501']=false;mult=1;render();
+  players=n;dout=o;starter=0;legs=[0,0,0];darts['501']=[];saved['501']=false;mult=1;render();
 }
 function render(){
   $('view').innerHTML='';
@@ -118,14 +118,15 @@ function render(){
     btn(row(''),T20[9].label,()=>add(T20[9]));
   }else{
     const g=state501(list);
-    let o=row('c2');
-    btn(o,'Solo',()=>setup(1,dout),players===1?'on':'');btn(o,'2 Spieler',()=>setup(2,dout),players===2?'on':'');
+    let o=row('c3');
+    ['Solo','2 Spieler','3 Spieler'].forEach((n,i)=>btn(o,n,()=>setup(i+1,dout),players===i+1?'on':''));
+    o=row('c2');
     btn(o,'Double Out',()=>setup(players,true),dout?'on':'');btn(o,'Straight Out',()=>setup(players,false),dout?'':'on');
     if(players===1){
       text(g.rest[0],'big');
       text(`Average ${g.avg[0].toFixed(1)} · ${g.thrown[0]} Darts`,'mid');
     }else{
-      const box=row('c2');
+      const box=row(players===3?'c3':'c2');
       g.rest.forEach((rest,i)=>{
         const c=document.createElement('div');c.className='card'+((g.done?g.winner:g.p)===i?' act':'');
         c.innerHTML=`<div>Spieler ${i+1} · Legs ${legs[i]+(g.winner===i?1:0)}</div><div class="big">${rest}</div><div>Avg ${g.avg[i].toFixed(1)}</div>`;
@@ -235,7 +236,7 @@ if(typeof window!=='undefined'){
     if(!H||!ref){prev=g;return}
     const motion=diffMask(g,prev).n;prev=g;
         const{m,n}=diffMask(g,ref);
-    $('dbg').textContent=`v4 · Unruhe ${motion} · Aenderung ${n}`;
+    $('dbg').textContent=`v5 · Unruhe ${motion} · Aenderung ${n}`;
     if(motion>250){still=0;return}
     if(++still<4)return;
     if(n<40){if(n<10)ref=g;return}

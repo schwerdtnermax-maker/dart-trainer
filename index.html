@@ -22,7 +22,7 @@ li{margin:4px 0;color:#bbb}
 <body>
 <div class="row c3"><button id="m20">20er-Training</button><button id="m501">501</button><button id="mh">Verlauf</button></div>
 <div class="row"><button id="camBtn">📷 Kamera starten</button></div>
-<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><p id="dbg" class="mid"></p><div class="row c2"><button id="cal">Auto kalibrieren</button><button id="calHand">Von Hand</button></div></div>
+<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><p id="dbg" class="mid"></p><p class="mid">🔍 Zoom <span id="zv">1.0x</span><input id="zoom" type="range" min="1" max="3" step="0.1" value="1" style="width:100%"></p><div class="row c2"><button id="cal">Auto kalibrieren</button><button id="calHand">Von Hand</button></div></div>
 <div id="view"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -222,9 +222,9 @@ const SAMPLES=(()=>{
   const s=[],add=(r,a,c)=>s.push([r*Math.sin(a*Math.PI/180),-r*Math.cos(a*Math.PI/180),c]);
   for(let i=0;i<20;i++){
     const c=i%2?2:1; // 1 = rot, 2 = gruen; die 20 ist rot
-    for(const da of[-6.5,0,6.5]){
-      for(const r of[164,168,101,105])add(r,i*18+da,c);
-      for(const r of[45,75,125,145,178,190])add(r,i*18+da,0);
+    for(const da of[-7.8,-4,0,4,7.8]){
+      for(const r of[163,166,169,100,103,106])add(r,i*18+da,c);
+      for(const r of[45,75,95.5,110.5,135,158.5,173.5,190])add(r,i*18+da,0);
     }
   }
   for(let a=0;a<360;a+=45){add(11,a,2);add(3,a,1)}
@@ -328,9 +328,67 @@ function autoCal(rgba,w,h){
     });
     const s=fit(soft[3],w,h,p);
     if(!best||s>best.score)best={pts:p,score:s};
-    if(best.score>.85)break;
+    if(best.score>.7)break;
   }
   return best;
+}
+// Weichgezeichnetes Farbbild (3 Werte je Pixel)
+function smooth(rgba,w,h){
+  const src=new Uint8Array(w*h*3),out=new Uint8Array(w*h*3);
+  for(let i=0,j=0;i<w*h*4;i+=4){src[j++]=rgba[i];src[j++]=rgba[i+1];src[j++]=rgba[i+2]}
+  const s=w*3;out.set(src);
+  for(let i=s+3;i<src.length-s-3;i++)out[i]=(src[i-s-3]+src[i-s]+src[i-s+3]+src[i-3]+src[i]+src[i+3]+src[i+s-3]+src[i+s]+src[i+s+3])/9;
+  return out;
+}
+// groesster Farbunterschied je Pixel, Helligkeitsschwankung der Kamera herausgerechnet
+function colorDiff(a,b){
+  const n=a.length/3,off=[0,0,0];
+  for(let c=0;c<3;c++){const s=[];for(let i=0;i<n;i+=97)s.push(a[i*3+c]-b[i*3+c]);s.sort((x,y)=>x-y);off[c]=s[s.length>>1]}
+  const d=new Uint8Array(n);
+  for(let i=0;i<n;i++){let m=0;for(let c=0;c<3;c++){const v=Math.abs(a[i*3+c]-b[i*3+c]-off[c]);if(v>m)m=v}d[i]=m>255?255:m}
+  return d;
+}
+const countOver=(d,t)=>{let n=0;for(let i=0;i<d.length;i++)if(d[i]>t)n++;return n};
+// Dart finden: deutliche Pixel als Kern, schwache Pixel (duenne Spitze) mitnehmen
+function detectTip(d,w,h){
+  const seen=new Uint8Array(w*h),comps=[],minPx=w*h/6000;
+  for(let s=0;s<d.length;s++){
+    if(seen[s]||d[s]<=34)continue;
+    const st=[s],px=[];seen[s]=1;
+    while(st.length){
+      const i=st.pop(),x=i%w,y=(i-x)/w;px.push([x,y]);
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const X=x+dx,Y=y+dy,j=Y*w+X;
+        if(X>=0&&X<w&&Y>=0&&Y<h&&!seen[j]&&d[j]>18){seen[j]=1;st.push(j)}
+      }
+    }
+    if(px.length>minPx/4)comps.push(px);
+  }
+  if(!comps.length)return null;
+  comps.sort((a,b)=>b.length-a.length);
+  const axis=px=>{
+    let cx=0,cy=0;for(const[x,y]of px){cx+=x;cy+=y}cx/=px.length;cy/=px.length;
+    let xx=0,yy=0,xy=0;for(const[x,y]of px){xx+=(x-cx)**2;yy+=(y-cy)**2;xy+=(x-cx)*(y-cy)}
+    const a=.5*Math.atan2(2*xy,xx-yy);return{cx,cy,ux:Math.cos(a),uy:Math.sin(a)};
+  };
+  // Teile, die auf derselben Linie liegen (z.B. dunkler Barrel unterbrochen), dazunehmen
+  let all=comps[0];
+  for(const c of comps.slice(1)){
+    const A=axis(all),B=axis(c);
+    const off=Math.abs(-(B.cx-A.cx)*A.uy+(B.cy-A.cy)*A.ux);
+    let gap=Infinity;for(let i=0;i<c.length;i+=3)for(let j=0;j<all.length;j+=3)gap=Math.min(gap,(c[i][0]-all[j][0])**2+(c[i][1]-all[j][1])**2);
+    if(off<w*.012&&gap<(w*.07)**2)all=all.concat(c);
+  }
+  if(all.length<minPx)return null;
+  const{cx,cy,ux,uy}=axis(all);
+  const t=all.map(([x,y])=>(x-cx)*ux+(y-cy)*uy);
+  let lo=Infinity,hi=-Infinity;for(const v of t){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+  let nl=0,nh=0;for(const v of t){if(v<lo+(hi-lo)*.35)nl++;if(v>hi-(hi-lo)*.35)nh++}
+  const tipLo=nl<nh; // die Spitze hat weniger Flaeche als die Flights
+  let sx=0,sy=0,n=0;
+  all.forEach(([x,y],i)=>{if(tipLo?t[i]<lo+2.5:t[i]>hi-2.5){sx+=x;sy+=y;n++}});
+  const k=tipLo?1:-1; // Weichzeichner verlaengert die Spitze um etwa 1 Pixel
+  return[sx/n+ux*k*.5,sy/n+uy*k*.5];
 }
 
 if(typeof window!=='undefined'){
@@ -341,7 +399,7 @@ if(typeof window!=='undefined'){
   function draw(){
     raf=requestAnimationFrame(draw);
     if(!video.videoWidth)return;
-    view.drawImage(video,0,0,cv.width,cv.height);
+    crop(view);
     if(H&&cal)overlay();
     view.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){view.beginPath();view.arc(x,y,5,0,7);view.fill()}
   }
@@ -352,53 +410,60 @@ if(typeof window!=='undefined'){
     for(let i=0;i<20;i++){const q=(i*18+9)*Math.PI/180;view.beginPath();view.moveTo(...project(Hi,15.9*Math.sin(q),-15.9*Math.cos(q)));view.lineTo(...project(Hi,170*Math.sin(q),-170*Math.cos(q)));view.stroke()}
     view.fillStyle='#0ff';view.font='bold 20px sans-serif';view.textAlign='center';view.fillText('20',...project(Hi,0,-192));
   }
+  // Zoom: Ausschnitt aus der Bildmitte (geht auf jedem Handy)
+  let zoom=1;
+  function crop(c){const w=video.videoWidth/zoom,h=video.videoHeight/zoom;c.drawImage(video,(video.videoWidth-w)/2,(video.videoHeight-h)/2,w,h,0,0,cv.width,cv.height)}
+  function setZoom(z){
+    z=Math.round(Math.min(3,Math.max(1,z))*10)/10;
+    $('zoom').value=z;$('zv').textContent=z.toFixed(1)+'x';
+    if(z===zoom)return;
+    zoom=z;prev=null;calibrate(manual); // nach dem Zoomen neu kalibrieren
+  }
+  $('zoom').oninput=e=>setZoom(+e.target.value);
+  let pinch=0,pinchZoom=1;
+  const dist=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+  cv.addEventListener('touchstart',e=>{if(e.touches.length===2){pinch=dist(e.touches);pinchZoom=zoom;e.preventDefault()}},{passive:false});
+  cv.addEventListener('touchmove',e=>{if(e.touches.length===2&&pinch){e.preventDefault();setZoom(pinchZoom*dist(e.touches)/pinch)}},{passive:false});
+  cv.addEventListener('touchend',e=>{if(e.touches.length<2)pinch=0});
   let cal=null,manual=false,lastTry=0,calStill=0;
   let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,marks=[];
   const say=t=>info.textContent=t;
-  function gray(){
-    const d=ctx.getImageData(0,0,cv.width,cv.height).data,g=new Uint8Array(cv.width*cv.height);
-    for(let i=0;i<g.length;i++)g[i]=(d[i*4]*3+d[i*4+1]*6+d[i*4+2])/10;
-    // 3x3-Weichzeichner gegen Kamerarauschen
-    const w=cv.width,b=g.slice();
-    for(let i=w+1;i<g.length-w-1;i++)b[i]=(g[i-w-1]+g[i-w]+g[i-w+1]+g[i-1]+g[i]+g[i+1]+g[i+w-1]+g[i+w]+g[i+w+1])/9;
-    return b;
-  }
+  const grab=()=>{crop(ctx);return ctx.getImageData(0,0,cv.width,cv.height).data};
+  const changed=(a,b)=>countOver(colorDiff(a,b),34);
   function tick(){
     if(!video.videoWidth)return;
-    ctx.drawImage(video,0,0,cv.width,cv.height);
-    const g=gray();
+    const rgba=grab(),g=smooth(rgba,cv.width,cv.height),px=cv.width*cv.height;
+    const motion=prev?changed(g,prev):px;prev=g;
     if(!H||!ref){
-      const moving=!prev||diffMask(g,prev).n>250;prev=g;
-      calStill=moving?0:calStill+1;
+      calStill=motion>px*.0022?0:calStill+1;
       if(!manual&&calStill>=3&&Date.now()-lastTry>1500){
-        const c=autoCal(ctx.getImageData(0,0,cv.width,cv.height).data,cv.width,cv.height);lastTry=Date.now();
-        $('dbg').textContent=`v7 · Board-Treffer ${c?Math.round(c.score*100):0}%`;
+        const c=autoCal(rgba,cv.width,cv.height);lastTry=Date.now();
+        $('dbg').textContent=`v9 · Board-Treffer ${c?Math.round(c.score*100):0}%`;
         if(c&&c.score>.55){cal=c.pts;H=homography(cal,REF);empty=ref=g;still=0;say('Automatisch kalibriert – Linien pruefen, dann wirf!')}
         else say('Suche das Board … ganz ins Bild, gut beleuchtet, ohne Darts.');
       }
       return;
     }
-    const motion=diffMask(g,prev).n;prev=g;
-        const{m,n}=diffMask(g,ref);
-    $('dbg').textContent=`v7 · Unruhe ${motion} · Aenderung ${n}`;
-    if(motion>250){still=0;return}
+    const diff=colorDiff(g,ref),n=countOver(diff,34);
+    $('dbg').textContent=`v9 · Unruhe ${motion} · Aenderung ${n}`;
+    if(motion>px*.0022){still=0;return}
     if(++still<4)return;
-    if(n<40){if(n<10)ref=g;return}
+    if(n<px*.0002){if(n<px*.00005)ref=g;return}
     still=0;
-    const e=diffMask(g,empty).n;
     // Darts gezogen: Bild gleicht wieder deutlich mehr dem leeren Board
-    if(marks.length&&e<n*.5){ref=g;marks=[];say('Board leer – wirf!');return}
-    if(n>g.length*.08){ref=g;
+    if(marks.length&&changed(g,empty)<n*.5){ref=g;marks=[];say('Board leer – wirf!');return}
+    if(n>px*.08){ref=g;
       // Handy verrutscht? Dann neu suchen
-      if(!manual&&fit(colorMaps(ctx.getImageData(0,0,cv.width,cv.height).data,cv.width,cv.height),cv.width,cv.height,cal)<.45){H=null;ref=null;cal=null;marks=[];calStill=0;say('Handy bewegt – kalibriere neu …');return}
+      if(!manual&&fit(colorMaps(rgba,cv.width,cv.height),cv.width,cv.height,cal)<.45){H=null;ref=null;cal=null;marks=[];calStill=0;say('Handy bewegt – kalibriere neu …');return}
       say('Zu viel Bewegung im Bild – Handy verrutscht? Sonst neu kalibrieren.');return}
-    const tip=findTip(m,cv.width,cv.height);ref=g;
-    if(!tip){if(n>g.length*.002)say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
+    const tip=detectTip(diff,cv.width,cv.height);ref=g;
+    if(!tip){if(n>px*.002)say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
     if(mode==='h')return;
     const[X,Y]=project(H,...tip);
     if(Math.hypot(X,Y)>225){say('Etwas ausserhalb des Boards erkannt. Kalibrierung pruefen.');return}
     const s=scoreAt(X,Y);marks.push(tip);add(s);
-    say(`Erkannt: ${s.label} – falsch? Spitze im Bild antippen.`);
+    const knapp=[[3,0],[-3,0],[0,3],[0,-3]].some(([a,b])=>scoreAt(X+a,Y+b).label!==s.label);
+    say(`Erkannt: ${s.label}${knapp?' (knapp am Draht, bitte pruefen)':''} – falsch? Spitze im Bild antippen.`);
   }
   cv.onclick=e=>{
     if(!prev)return;
@@ -426,16 +491,16 @@ if(typeof window!=='undefined'){
   $('camBtn').onclick=async()=>{
     if(timer)return stop();
     try{
-      video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},frameRate:{ideal:30}},audio:false});
+      video.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},frameRate:{ideal:30}},audio:false});
       await video.play();
-      cv.width=work.width=640;cv.height=work.height=Math.round(640*video.videoHeight/video.videoWidth);
+      cv.width=work.width=960;cv.height=work.height=Math.round(960*video.videoHeight/video.videoWidth);
       $('camBox').hidden=false;$('camBtn').textContent='Kamera stoppen';
       calibrate();timer=setInterval(tick,150);draw();
       navigator.wakeLock?.request('screen').catch(()=>{});
     }catch(e){$('camBox').hidden=false;say('Kamera nicht verfuegbar: '+e.message)}
   };
 }
-if(typeof module!=='undefined')module.exports={homography,project,REF,scoreAt,findTip,autoCal,fit,colorMaps};
+if(typeof module!=='undefined')module.exports={homography,project,REF,scoreAt,findTip,autoCal,fit,colorMaps,smooth,colorDiff,detectTip};
 </script>
 </body>
 </html>

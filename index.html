@@ -22,7 +22,7 @@ li{margin:4px 0;color:#bbb}
 <body>
 <div class="row c3"><button id="m20">20er-Training</button><button id="m501">501</button><button id="mh">Verlauf</button></div>
 <div class="row"><button id="camBtn">📷 Kamera starten</button></div>
-<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><p id="dbg" class="mid"></p><div class="row"><button id="cal">Neu kalibrieren</button></div></div>
+<div id="camBox" hidden><canvas id="cv" style="width:100%;border-radius:10px"></canvas><p id="info" class="mid"></p><p id="dbg" class="mid"></p><div class="row c2"><button id="cal">Auto kalibrieren</button><button id="calHand">Von Hand</button></div></div>
 <div id="view"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -217,6 +217,122 @@ function findTip(mask,w,h){
   return[end.reduce((s,q)=>s+q[2],0)/end.length,end.reduce((s,q)=>s+q[3],0)/end.length];
 }
 
+// Automatische Kalibrierung: Board an den roten/gruenen Ringen suchen
+const SAMPLES=(()=>{
+  const s=[],add=(r,a,c)=>s.push([r*Math.sin(a*Math.PI/180),-r*Math.cos(a*Math.PI/180),c]);
+  for(let i=0;i<20;i++){
+    const c=i%2?2:1; // 1 = rot, 2 = gruen; die 20 ist rot
+    for(const da of[-6.5,0,6.5]){
+      for(const r of[164,168,101,105])add(r,i*18+da,c);
+      for(const r of[45,75,125,145,178,190])add(r,i*18+da,0);
+    }
+  }
+  for(let a=0;a<360;a+=45){add(11,a,2);add(3,a,1)}
+  return s;
+})();
+function colorMaps(rgba,w,h){
+  const R=new Float32Array(w*h),G=new Float32Array(w*h);
+  for(let i=0;i<w*h;i++){
+    const r=rgba[i*4],g=rgba[i*4+1],b=rgba[i*4+2],mx=Math.max(r,g,b),d=mx-Math.min(r,g,b);
+    if(mx<45||d<mx*.35)continue;
+    const hue=mx===r?60*(g-b)/d:mx===g?120+60*(b-r)/d:240+60*(r-g)/d;
+    if(hue>-25&&hue<22)R[i]=1;else if(hue>75&&hue<190)G[i]=1;
+  }
+  return{R,G};
+}
+function blur(m,w,h,k){
+  if(!k)return m;
+  const pass=(src,n,lines,step,stride)=>{
+    const out=new Float32Array(src.length);
+    for(let l=0;l<lines;l++){
+      const o=l*stride;let sum=0;
+      for(let i=-k;i<n;i++){
+        if(i+k<n)sum+=src[o+(i+k)*step];
+        if(i-k-1>=0)sum-=src[o+(i-k-1)*step];
+        if(i>=0)out[o+i*step]=sum/(2*k+1);
+      }
+    }
+    return out;
+  };
+  return pass(pass(m,w,h,1,w),h,w,w,1);
+}
+function fit(maps,w,h,pts){
+  const H=homography(REF,pts);if(!H)return-1;
+  let hit=0,nc=0,bad=0,nb=0;
+  for(const[x,y,c]of SAMPLES){
+    const[u,v]=project(H,x,y),X=Math.round(u),Y=Math.round(v),i=X>=0&&Y>=0&&X<w&&Y<h?Y*w+X:-1;
+    if(c){nc++;if(i>=0)hit+=c===1?maps.R[i]-maps.G[i]:maps.G[i]-maps.R[i]}
+    else{nb++;bad+=i>=0?maps.R[i]+maps.G[i]:1}
+  }
+  return hit/nc-bad/nb;
+}
+function autoCal(rgba,w,h){
+  const raw=colorMaps(rgba,w,h);
+  // zusammenhaengende Farbflaechen suchen: der Double-Ring ist normalerweise die groesste
+  const gw=w>>1,gh=h>>1,on=new Uint8Array(gw*gh);
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++)on[y*gw+x]=raw.R[2*y*w+2*x]||raw.G[2*y*w+2*x]?1:0;
+  const comps=[];
+  for(let k=0;k<on.length;k++){
+    if(on[k]!==1)continue;
+    const st=[k],px=[];on[k]=2;
+    while(st.length){
+      const i=st.pop(),x=i%gw,y=(i-x)/gw;px.push([2*x,2*y]);
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const X=x+dx,Y=y+dy,j=Y*gw+X;
+        if(X>=0&&X<gw&&Y>=0&&Y<gh&&on[j]===1){on[j]=2;st.push(j)}
+      }
+    }
+    if(px.length>80)comps.push(px);
+  }
+  comps.sort((a,b)=>b.length-a.length);
+  const starts=[];
+  for(const px of comps.slice(0,4)){
+    let cx=0,cy=0;for(const[x,y]of px){cx+=x;cy+=y}cx/=px.length;cy/=px.length;
+    let xx=0,yy=0,xy=0;for(const[x,y]of px){xx+=(x-cx)**2;yy+=(y-cy)**2;xy+=(x-cx)*(y-cy)}
+    xx/=px.length;yy/=px.length;xy/=px.length;
+    const d=Math.sqrt(Math.max(xx*yy-xy*xy,0)),t=Math.sqrt(xx+yy+2*d)||1;
+    // Faktor je nachdem, ob die Flaeche Double-Ring, beide Ringe oder Triple-Ring ist
+    for(const k of[1.448,1.657,2.335])starts.push({cx,cy,a:(xx+d)/t*k/170,b:xy/t*k/170,c:(yy+d)/t*k/170});
+  }
+  if(!starts.length)return null;
+  const soft=[6,3,1,0].map(k=>({R:blur(raw.R,w,h,k),G:blur(raw.G,w,h,k)}));
+  // Startlagen: Verdrehung und Groesse durchprobieren (20 ist ungefaehr oben)
+  const cand=[];
+  for(const e of starts)for(let rot=-15;rot<=15;rot+=3)for(const z of[.9,.95,1,1.06,1.12]){
+    const q=rot*Math.PI/180;
+    const p=REF.map(([x,y])=>{const X=(x*Math.cos(q)-y*Math.sin(q))*z,Y=(x*Math.sin(q)+y*Math.cos(q))*z;return[e.cx+e.a*X+e.b*Y,e.cy+e.b*X+e.c*Y]});
+    cand.push({p,s:fit(soft[0],w,h,p)});
+  }
+  if(!cand.length)return null;
+  cand.sort((a,b)=>b.s-a.s);
+  let best=null;
+  for(const c of cand.slice(0,4)){
+    let p=c.p.map(q=>q.slice());
+    soft.forEach((m,level)=>{
+      let s=fit(m,w,h,p);
+      for(let step=[8,4,2,1][level];step>=[2,1,.5,.25][level];step/=2){
+        let better=true,n=0;
+        while(better&&n++<8){
+          better=false;
+          // einzelne Punkte und gemeinsame Bewegungen (Verschieben, Skalieren, Drehen)
+          const cx=(p[0][0]+p[1][0]+p[2][0]+p[3][0])/4,cy=(p[0][1]+p[1][1]+p[2][1]+p[3][1])/4;
+          const R=Math.hypot(p[0][0]-cx,p[0][1]-cy)||1;
+          const moves=[];
+          for(let i=0;i<4;i++)for(let k=0;k<2;k++)moves.push(t=>p.map((q,j)=>j===i?[q[0]+(k?0:t),q[1]+(k?t:0)]:q));
+          moves.push(t=>p.map(([x,y])=>[x+t,y]),t=>p.map(([x,y])=>[x,y+t]),
+            t=>p.map(([x,y])=>[x+(x-cx)*t/R,y]),t=>p.map(([x,y])=>[x,y+(y-cy)*t/R]),
+            t=>p.map(([x,y])=>[x-(y-cy)*t/R,y+(x-cx)*t/R]));
+          for(const mv of moves)for(const t of[step,-step]){const q=mv(t),v=fit(m,w,h,q);if(v>s+1e-6){s=v;p=q;better=true}}
+        }
+      }
+    });
+    const s=fit(soft[3],w,h,p);
+    if(!best||s>best.score)best={pts:p,score:s};
+    if(best.score>.85)break;
+  }
+  return best;
+}
+
 if(typeof window!=='undefined'){
   const video=document.createElement('video');video.playsInline=true;video.muted=true;
   const cv=$('cv'),view=cv.getContext('2d'),info=$('info');
@@ -226,8 +342,17 @@ if(typeof window!=='undefined'){
     raf=requestAnimationFrame(draw);
     if(!video.videoWidth)return;
     view.drawImage(video,0,0,cv.width,cv.height);
+    if(H&&cal)overlay();
     view.fillStyle='#0f0';for(const[x,y]of pts.concat(marks)){view.beginPath();view.arc(x,y,5,0,7);view.fill()}
   }
+  // Gitter zur Kontrolle ueber das Bild legen
+  function overlay(){
+    const Hi=homography(REF,cal),ring=r=>{view.beginPath();for(let a=0;a<=360;a+=6){const q=a*Math.PI/180,[x,y]=project(Hi,r*Math.sin(q),-r*Math.cos(q));a?view.lineTo(x,y):view.moveTo(x,y)}view.stroke()};
+    view.strokeStyle='#0ff';view.lineWidth=1;[170,162,107,99,15.9].forEach(ring);
+    for(let i=0;i<20;i++){const q=(i*18+9)*Math.PI/180;view.beginPath();view.moveTo(...project(Hi,15.9*Math.sin(q),-15.9*Math.cos(q)));view.lineTo(...project(Hi,170*Math.sin(q),-170*Math.cos(q)));view.stroke()}
+    view.fillStyle='#0ff';view.font='bold 20px sans-serif';view.textAlign='center';view.fillText('20',...project(Hi,0,-192));
+  }
+  let cal=null,manual=false,lastTry=0,calStill=0;
   let timer=null,pts=[],H=null,empty=null,ref=null,prev=null,still=0,marks=[];
   const say=t=>info.textContent=t;
   function gray(){
@@ -242,10 +367,20 @@ if(typeof window!=='undefined'){
     if(!video.videoWidth)return;
     ctx.drawImage(video,0,0,cv.width,cv.height);
     const g=gray();
-    if(!H||!ref){prev=g;return}
+    if(!H||!ref){
+      const moving=!prev||diffMask(g,prev).n>250;prev=g;
+      calStill=moving?0:calStill+1;
+      if(!manual&&calStill>=3&&Date.now()-lastTry>1500){
+        const c=autoCal(ctx.getImageData(0,0,cv.width,cv.height).data,cv.width,cv.height);lastTry=Date.now();
+        $('dbg').textContent=`v7 · Board-Treffer ${c?Math.round(c.score*100):0}%`;
+        if(c&&c.score>.55){cal=c.pts;H=homography(cal,REF);empty=ref=g;still=0;say('Automatisch kalibriert – Linien pruefen, dann wirf!')}
+        else say('Suche das Board … ganz ins Bild, gut beleuchtet, ohne Darts.');
+      }
+      return;
+    }
     const motion=diffMask(g,prev).n;prev=g;
         const{m,n}=diffMask(g,ref);
-    $('dbg').textContent=`v6 · Unruhe ${motion} · Aenderung ${n}`;
+    $('dbg').textContent=`v7 · Unruhe ${motion} · Aenderung ${n}`;
     if(motion>250){still=0;return}
     if(++still<4)return;
     if(n<40){if(n<10)ref=g;return}
@@ -253,9 +388,12 @@ if(typeof window!=='undefined'){
     const e=diffMask(g,empty).n;
     // Darts gezogen: Bild gleicht wieder deutlich mehr dem leeren Board
     if(marks.length&&e<n*.5){ref=g;marks=[];say('Board leer – wirf!');return}
-    if(n>g.length*.08){ref=g;say('Zu viel Bewegung im Bild – Handy verrutscht? Sonst neu kalibrieren.');return}
+    if(n>g.length*.08){ref=g;
+      // Handy verrutscht? Dann neu suchen
+      if(!manual&&fit(colorMaps(ctx.getImageData(0,0,cv.width,cv.height).data,cv.width,cv.height),cv.width,cv.height,cal)<.45){H=null;ref=null;cal=null;marks=[];calStill=0;say('Handy bewegt – kalibriere neu …');return}
+      say('Zu viel Bewegung im Bild – Handy verrutscht? Sonst neu kalibrieren.');return}
     const tip=findTip(m,cv.width,cv.height);ref=g;
-    if(!tip){say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
+    if(!tip){if(n>g.length*.002)say(`Veraenderung (${n} Pixel), aber kein Dart erkannt.`);return}
     if(mode==='h')return;
     const[X,Y]=project(H,...tip);
     if(Math.hypot(X,Y)>225){say('Etwas ausserhalb des Boards erkannt. Kalibrierung pruefen.');return}
@@ -266,9 +404,10 @@ if(typeof window!=='undefined'){
     if(!prev)return;
     const b=cv.getBoundingClientRect(),p=[(e.clientX-b.left)*cv.width/b.width,(e.clientY-b.top)*cv.height/b.height];
     if(!H){
+      if(!manual)return;
       pts.push(p);
       if(pts.length<4){say(['','Jetzt Grenze 6|10 (rechts)','Jetzt Grenze 3|19 (unten)','Jetzt Grenze 11|14 (links)'][pts.length]);return}
-      H=homography(pts,REF);pts=[];
+      cal=pts.slice();H=homography(pts,REF);pts=[];
       if(!H){say('Kalibrierung ungueltig, nochmal: 20|1 antippen.');return}
       empty=ref=prev;still=0;say('Kalibriert – wirf!');
     }else if(mode!=='h'&&darts[mode].length){
@@ -279,8 +418,11 @@ if(typeof window!=='undefined'){
     clearInterval(timer);timer=null;cancelAnimationFrame(raf);video.srcObject?.getTracks().forEach(t=>t.stop());
     $('camBox').hidden=true;$('camBtn').textContent='📷 Kamera starten';
   }
-  function calibrate(){H=null;ref=null;pts=[];marks=[];say('Board ohne Darts. Tippe den aeusseren Double-Draht an der Grenze 20|1 an.')}
-  $('cal').onclick=calibrate;
+  function calibrate(byHand){
+    manual=byHand===true;H=null;ref=null;cal=null;pts=[];marks=[];calStill=0;
+    say(manual?'Board ohne Darts. Tippe den aeusseren Double-Draht an der Grenze 20|1 an.':'Suche das Board … bitte ohne Darts und Handy ruhig.');
+  }
+  $('cal').onclick=()=>calibrate();$('calHand').onclick=()=>calibrate(true);
   $('camBtn').onclick=async()=>{
     if(timer)return stop();
     try{
@@ -293,7 +435,7 @@ if(typeof window!=='undefined'){
     }catch(e){$('camBox').hidden=false;say('Kamera nicht verfuegbar: '+e.message)}
   };
 }
-if(typeof module!=='undefined')module.exports={homography,project,REF,scoreAt,findTip};
+if(typeof module!=='undefined')module.exports={homography,project,REF,scoreAt,findTip,autoCal,fit,colorMaps};
 </script>
 </body>
 </html>
